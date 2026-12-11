@@ -1,122 +1,73 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
+const { spawn } = require("node:child_process");
 const fs = require("node:fs");
-const vm = require("node:vm");
+const os = require("node:os");
+const { pathToFileURL } = require("node:url");
 const path = require("node:path");
 
-function createApp(settings = {}) {
-    const draws = [];
-    const alerts = [];
-    const elements = new Map();
-    const defaults = {
-        cols: "3", rows: "1", scale: "1", sections: "2",
-        deviceW: "1", deviceH: "1", focus: "0",
-        singleWideZoom: "0", zoomAnchor: "0.5",
-        ...settings
-    };
-
-    function element(id) {
-        if (!elements.has(id)) {
-            elements.set(id, {
-                value: defaults[id] || "", checked: false, hidden: false,
-                style: {}, classList: { add() {} }, listeners: {},
-                addEventListener(event, callback) { this.listeners[event] = callback; },
-                getAttribute() { return "false"; }, setAttribute() {},
-                appendChild() {}, click() { return this.listeners.click?.(); }
+test("browser convergence, preview, and PNG export", { timeout: 180000 }, async () => {
+    const chrome = process.env.CHROME || "google-chrome";
+    const page = pathToFileURL(path.join(__dirname, "focus-browser.html")).href;
+    const profile = fs.mkdtempSync(path.join(os.tmpdir(), "quilt-test-"));
+    const browser = spawn(chrome, [
+        "--headless", ...(process.getuid?.() === 0 ? ["--no-sandbox"] : []),
+        "--disable-gpu", "--allow-file-access-from-files",
+        "--disable-background-networking", "--remote-debugging-port=0",
+        `--user-data-dir=${profile}`, "about:blank"
+    ], { stdio: ["ignore", "ignore", "pipe"] });
+    const exited = new Promise(resolve => browser.once("exit", resolve));
+    try {
+        const url = await new Promise((resolve, reject) => {
+            let stderr = "";
+            browser.once("error", reject);
+            browser.once("exit", code => reject(new Error(`Chrome exited: ${code}\n${stderr}`)));
+            browser.stderr.on("data", chunk => {
+                stderr += chunk;
+                const match = stderr.match(/DevTools listening on (ws:\/\/\S+)/);
+                if (match) resolve(match[1]);
+            });
+        });
+        const socket = new WebSocket(url);
+        await new Promise((resolve, reject) => {
+            socket.addEventListener("open", resolve, { once: true });
+            socket.addEventListener("error", reject, { once: true });
+        });
+        let nextId = 0;
+        const pending = new Map();
+        socket.addEventListener("message", event => {
+            const response = JSON.parse(event.data);
+            const callback = pending.get(response.id);
+            if (callback) {
+                pending.delete(response.id);
+                response.error ? callback.reject(new Error(response.error.message)) : callback.resolve(response.result);
+            }
+        });
+        function send(method, params = {}, sessionId) {
+            return new Promise((resolve, reject) => {
+                const id = ++nextId;
+                pending.set(id, { resolve, reject });
+                socket.send(JSON.stringify({ id, method, params, sessionId }));
             });
         }
-        return elements.get(id);
-    }
-
-    class FakeImage {
-        set src(file) {
-            this.file = file;
-            this.width = file.width;
-            this.height = file.height;
-            queueMicrotask(() => this.onload());
+        const target = await send("Target.createTarget", { url: "about:blank" });
+        const { sessionId } = await send("Target.attachToTarget", { targetId: target.targetId, flatten: true });
+        await send("Page.navigate", { url: page }, sessionId);
+        let text = "";
+        for (let i = 0; i < 1200; i++) {
+            const response = await send("Runtime.evaluate", {
+                expression: "document.querySelector('#result')?.textContent || ''", returnByValue: true
+            }, sessionId);
+            text = response.result.value;
+            if (text.startsWith("PASS:") || text.startsWith("FAIL:")) break;
+            await new Promise(resolve => setTimeout(resolve, 100));
         }
+        socket.close();
+        assert.match(text, /^PASS: /, text || "browser test timed out");
+        console.log(text);
+    } finally {
+        browser.kill();
+        await exited;
+        fs.rmSync(profile, { recursive: true, force: true });
     }
-
-    const document = {
-        getElementById: element,
-        querySelector: element,
-        createElement(tag) {
-            const result = {
-                style: {}, appendChild() {}, addEventListener() {}, remove() {},
-                getContext() {
-                    return {
-                        fillRect() {},
-                        drawImage(image, ...args) {
-                            if (image instanceof FakeImage) draws.push({ name: image.file.name, args });
-                        }
-                    };
-                }
-            };
-            return result;
-        }
-    };
-    const context = {
-        document, Image: FakeImage, URL: { createObjectURL: file => file, revokeObjectURL() {} },
-        alert: message => alerts.push(message), console, setTimeout() {}
-    };
-    vm.runInNewContext(fs.readFileSync(path.join(__dirname, "..", "app.js"), "utf8"), context);
-
-    const files = [1, 2, 3].map(i => ({
-        name: `frame${i}.png`, type: "image/png", width: 100, height: 40
-    }));
-    element("fileInput").files = files;
-    element("fileInput").listeners.change();
-    return { element, draws, alerts, generate: () => element("generateBtn").click() };
-}
-
-function cropXs(app) {
-    return app.draws.map(({ name, args }) => [name, args[0]]);
-}
-
-test("focus shifts filename-sorted views progressively and keeps sections aligned", async () => {
-    const app = createApp({ focus: "-0.2" });
-    await app.generate();
-    assert.deepEqual(cropXs(app), [
-        ["frame3.png", 14], ["frame2.png", 10], ["frame1.png", 6],
-        ["frame3.png", 54], ["frame2.png", 50], ["frame1.png", 46]
-    ]);
-});
-
-test("zero preserves centered crops and invert order does not reverse focus direction", async () => {
-    const baseline = createApp();
-    await baseline.generate();
-    assert.deepEqual(cropXs(baseline).map(([, x]) => x), [10, 10, 10, 50, 50, 50]);
-
-    const positive = createApp({ focus: "0.2" });
-    await positive.generate();
-    assert.deepEqual(cropXs(positive).map(([, x]) => x), [6, 10, 14, 46, 50, 54]);
-
-    const inverted = createApp({ focus: "-0.2" });
-    inverted.element("invertOrder").checked = true;
-    await inverted.generate();
-    assert.deepEqual(cropXs(inverted), [
-        ["frame1.png", 6], ["frame2.png", 10], ["frame3.png", 14],
-        ["frame1.png", 46], ["frame2.png", 50], ["frame3.png", 54]
-    ]);
-});
-
-test("focus works with wide letterboxing, auto zoom-out, and a single view", async () => {
-    const wide = createApp({ sections: "1", singleWideZoom: "0.5", focus: "-0.2" });
-    await wide.generate();
-    assert.deepEqual(cropXs(wide).map(([, x]) => x), [22, 15, 8]);
-
-    const auto = createApp({ sections: "1", deviceW: "3", focus: "-0.2" });
-    await auto.generate();
-    assert.deepEqual(cropXs(auto).map(([, x]) => x), [10.9, 1, -8.9]);
-
-    const single = createApp({ cols: "1", sections: "1", focus: "-0.2" });
-    await single.generate();
-    assert.deepEqual(cropXs(single), [["frame1.png", 30]]);
-});
-
-test("invalid focus is reported instead of generating", async () => {
-    const app = createApp({ focus: "" });
-    await app.generate();
-    assert.deepEqual(app.alerts, ["Enter a valid focus adjustment."]);
-    assert.equal(app.draws.length, 0);
 });

@@ -18,10 +18,13 @@
     const zoomAnchorLabel = document.getElementById("zoomAnchorLabel");
     const zoomAnchorIndicator = document.getElementById("zoomAnchorIndicator");
     const zoomAnchorImage = document.getElementById("zoomAnchorImage");
+    const focusInput = document.getElementById("focus");
+    const focusRange = document.getElementById("focusRange");
 
     let loadedFiles = []; // sorted File objects
     let folderName = ""; // folder name from selected folder
     let previewObjectUrl = "";
+    let previewTimers = [];
 
     // --- Help toggle ---
     const helpToggle = document.querySelector(".help-toggle");
@@ -99,6 +102,16 @@
     updateSingleWideZoomUI();
     zoomAnchor.addEventListener("input", updateZoomAnchorUI);
     updateZoomAnchorUI();
+    focusRange.addEventListener("input", () => { focusInput.value = focusRange.value; });
+    focusInput.addEventListener("input", () => {
+        if (focusInput.value !== "" && Number.isFinite(Number(focusInput.value))) {
+            focusRange.value = focusInput.value;
+        }
+    });
+    document.getElementById("resetFocus").addEventListener("click", () => {
+        focusInput.value = "0";
+        focusRange.value = "0";
+    });
 
     // --- Generate ---
 
@@ -121,8 +134,8 @@
             alert("Sections must be 1, 2, or 3.");
             return;
         }
-        if (!Number.isFinite(focus)) {
-            alert("Enter a valid focus adjustment.");
+        if (!Number.isFinite(focus) || focus < -0.5 || focus > 0.5) {
+            alert("Enter a focus adjustment between -0.5 and 0.5.");
             return;
         }
         if (loadedFiles.length < totalNeeded) {
@@ -133,6 +146,8 @@
         generateBtn.disabled = true;
         progress.hidden = false;
         output.hidden = true;
+        previewTimers.forEach(clearInterval);
+        previewTimers = [];
         outputSections.innerHTML = "";
         setProgress(0, "Loading images...");
 
@@ -143,8 +158,7 @@
             for (let i = 0; i < totalNeeded; i++) {
                 const idx = invertOrder ? i : totalNeeded - 1 - i;
                 selectedFiles[idx] = {
-                    file: loadedFiles[i * step],
-                    focusPosition: totalNeeded === 1 ? 0 : i / (totalNeeded - 1) - 0.5
+                    file: loadedFiles[i * step]
                 };
             }
 
@@ -164,7 +178,7 @@
                 setProgress((i / totalNeeded) * 50, `Loading image ${i + 1}/${totalNeeded}...`);
                 images.push({
                     image: await loadImage(quiltFiles[i].file),
-                    focusPosition: quiltFiles[i].focusPosition
+                    viewIndex: (rows - 1 - Math.floor(i / cols)) * cols + i % cols
                 });
             }
 
@@ -207,13 +221,16 @@
             for (let sec = 0; sec < sections; sec++) {
                 setProgress(50 + (sec / sections) * 50, `Rendering section ${sec + 1}/${sections}...`);
 
-                const sectionImages = images.map(({ image, focusPosition }) => {
-                    const sectionX = cropOffsetX + sec * secW - focus * secW * focusPosition;
-                    if (useWideLetterbox) {
-                        return cropImageWithVerticalPad(image, sectionX, secW, outputSectionH);
-                    }
-                    return cropImage(image, sectionX, cropY, secW, croppedImgH);
-                });
+                function renderSection(image, viewIndex, focusAmount) {
+                    const normalizedView = totalNeeded === 1 ? 0 :
+                        (viewIndex - (totalNeeded - 1) / 2) / ((totalNeeded - 1) / 2);
+                    const sectionX = cropOffsetX + sec * secW - normalizedView * focusAmount * secW;
+                    return useWideLetterbox
+                        ? cropImageWithVerticalPad(image, sectionX, secW, outputSectionH)
+                        : cropImage(image, sectionX, cropY, secW, croppedImgH);
+                }
+
+                const sectionImages = images.map(({ image, viewIndex }) => renderSection(image, viewIndex, focus));
 
                 const asp = secW / (useWideLetterbox ? outputSectionH : croppedImgH);
                 const quiltCanvas = createQuiltImage(sectionImages, cols, rows, scale);
@@ -223,7 +240,30 @@
                 const sectionSuffix = sections > 1 ? `_s${sec + 1}of${sections}` : "";
                 const filename = `${baseName}${sectionSuffix}_qs${cols}x${rows}a${asp.toFixed(4)}.png`;
 
-                addOutputSection(quiltCanvas, filename, asp, sec + 1, sections, warnings);
+                const baselinePreviews = new Array(totalNeeded);
+                const tileWidth = quiltCanvas.width / cols;
+                const tileHeight = quiltCanvas.height / rows;
+                const previewWidth = Math.min(240, tileWidth);
+                const previewHeight = Math.max(1, Math.round(previewWidth * tileHeight / tileWidth));
+                images.forEach(({ image, viewIndex }, index) => {
+                    const baseline = focus === 0 ? sectionImages[index] : renderSection(image, viewIndex, 0);
+                    const scaled = document.createElement("canvas");
+                    scaled.width = tileWidth;
+                    scaled.height = tileHeight;
+                    const scaledContext = scaled.getContext("2d");
+                    scaledContext.fillStyle = "#000";
+                    scaledContext.fillRect(0, 0, tileWidth, tileHeight);
+                    scaledContext.drawImage(baseline, 0, 0, tileWidth, tileHeight);
+                    const thumbnail = document.createElement("canvas");
+                    thumbnail.width = previewWidth;
+                    thumbnail.height = previewHeight;
+                    thumbnail.getContext("2d").drawImage(scaled, 0, 0, previewWidth, previewHeight);
+                    baselinePreviews[viewIndex] = thumbnail;
+                    scaled.width = 0;
+                    if (focus !== 0) baseline.width = 0;
+                });
+                addOutputSection(quiltCanvas, filename, asp, sec + 1, sections, warnings,
+                    baselinePreviews, cols, rows, focus);
 
                 // Clean up section canvases
                 sectionImages.forEach((c) => c.remove && c.remove());
@@ -309,7 +349,7 @@
         progressText.textContent = text;
     }
 
-    function addOutputSection(canvas, filename, aspect, secNum, secTotal, warnings) {
+    function addOutputSection(canvas, filename, aspect, secNum, secTotal, warnings, baselines, cols, rows, focus) {
         const section = document.createElement("div");
         section.className = "output-section";
 
@@ -326,10 +366,62 @@
 
         // Append preview canvas
         const preview = document.createElement("canvas");
+        preview.className = "quilt-preview";
         preview.width = canvas.width;
         preview.height = canvas.height;
         preview.getContext("2d").drawImage(canvas, 0, 0);
         section.appendChild(preview);
+
+        const comparison = document.createElement("div");
+        comparison.className = "focus-preview";
+        comparison.innerHTML = `
+            <h3>Focus comparison</h3>
+            <div class="focus-preview-grid">
+                <figure><figcaption>Original (0)</figcaption></figure>
+                <figure><figcaption>Exported (${focus})</figcaption></figure>
+            </div>
+            <div class="focus-preview-label"></div>
+            <input type="range" min="0" max="${baselines.length - 1}" step="1" value="${Math.floor((baselines.length - 1) / 2)}" aria-label="Preview viewpoint">
+            <button type="button">Play sweep</button>
+        `;
+        const figures = comparison.querySelectorAll("figure");
+        const original = document.createElement("canvas");
+        const adjusted = document.createElement("canvas");
+        original.width = adjusted.width = baselines[0].width;
+        original.height = adjusted.height = baselines[0].height;
+        figures[0].appendChild(original);
+        figures[1].appendChild(adjusted);
+        const slider = comparison.querySelector("input");
+        const label = comparison.querySelector(".focus-preview-label");
+        const play = comparison.querySelector("button");
+        let timer = null;
+        function drawView() {
+            const index = Number(slider.value);
+            const tileWidth = canvas.width / cols;
+            const tileHeight = canvas.height / rows;
+            original.getContext("2d").drawImage(baselines[index], 0, 0);
+            adjusted.getContext("2d").drawImage(canvas,
+                (index % cols) * tileWidth, (rows - 1 - Math.floor(index / cols)) * tileHeight,
+                tileWidth, tileHeight, 0, 0, adjusted.width, adjusted.height);
+            label.textContent = `View ${index + 1} of ${baselines.length} (quilt order)`;
+        }
+        slider.addEventListener("input", drawView);
+        play.addEventListener("click", () => {
+            if (timer !== null) {
+                clearInterval(timer);
+                timer = null;
+                play.textContent = "Play sweep";
+            } else {
+                timer = setInterval(() => {
+                    slider.value = (Number(slider.value) + 1) % baselines.length;
+                    drawView();
+                }, 100);
+                previewTimers.push(timer);
+                play.textContent = "Pause sweep";
+            }
+        });
+        drawView();
+        section.appendChild(comparison);
 
         // Download button
         const btn = document.createElement("button");
