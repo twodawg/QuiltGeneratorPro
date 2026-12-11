@@ -111,6 +111,7 @@
         const sections = getInt("sections");
         const deviceW = getFloat("deviceW");
         const deviceH = getFloat("deviceH");
+        const focus = getFloat("focus");
         const wideZoomAmount = Number(singleWideZoom.value);
         const zoomAnchorY = Number(zoomAnchor.value);
         const invertOrder = document.getElementById("invertOrder").checked;
@@ -118,6 +119,10 @@
 
         if (sections < 1 || sections > 3) {
             alert("Sections must be 1, 2, or 3.");
+            return;
+        }
+        if (!Number.isFinite(focus)) {
+            alert("Enter a valid focus adjustment.");
             return;
         }
         if (loadedFiles.length < totalNeeded) {
@@ -137,7 +142,10 @@
             const selectedFiles = new Array(totalNeeded);
             for (let i = 0; i < totalNeeded; i++) {
                 const idx = invertOrder ? i : totalNeeded - 1 - i;
-                selectedFiles[idx] = loadedFiles[i * step];
+                selectedFiles[idx] = {
+                    file: loadedFiles[i * step],
+                    focusPosition: totalNeeded === 1 ? 0 : i / (totalNeeded - 1) - 0.5
+                };
             }
 
             // Rearrange into quilt order (rows bottom-up for Looking Glass)
@@ -154,11 +162,14 @@
             const images = [];
             for (let i = 0; i < totalNeeded; i++) {
                 setProgress((i / totalNeeded) * 50, `Loading image ${i + 1}/${totalNeeded}...`);
-                images.push(await loadImage(quiltFiles[i]));
+                images.push({
+                    image: await loadImage(quiltFiles[i].file),
+                    focusPosition: quiltFiles[i].focusPosition
+                });
             }
 
-            const imgW = images[0].width;
-            const imgH = images[0].height;
+            const imgW = images[0].image.width;
+            const imgH = images[0].image.height;
 
             // Compute section crop geometry
             let secW = Math.round((deviceW / deviceH) * imgH);
@@ -196,12 +207,12 @@
             for (let sec = 0; sec < sections; sec++) {
                 setProgress(50 + (sec / sections) * 50, `Rendering section ${sec + 1}/${sections}...`);
 
-                const sectionImages = images.map((img) => {
-                    const sectionX = cropOffsetX + sec * secW;
+                const sectionImages = images.map(({ image, focusPosition }) => {
+                    const sectionX = cropOffsetX + sec * secW - focus * secW * focusPosition;
                     if (useWideLetterbox) {
-                        return cropImageWithVerticalPad(img, sectionX, secW, outputSectionH);
+                        return cropImageWithVerticalPad(image, sectionX, secW, outputSectionH);
                     }
-                    return cropImage(img, sectionX, cropY, secW, croppedImgH);
+                    return cropImage(image, sectionX, cropY, secW, croppedImgH);
                 });
 
                 const asp = secW / (useWideLetterbox ? outputSectionH : croppedImgH);

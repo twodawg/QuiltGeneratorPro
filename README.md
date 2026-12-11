@@ -55,6 +55,14 @@ Splits each source image into multiple vertical strips, producing one quilt file
 
 Each strip is centre-cropped to match the device's aspect ratio (Device Width ÷ Device Height). Click the **?** button next to the field to see a visual diagram.
 
+### Focus Adjustment
+
+Changes the horizontal alignment between views to adjust the apparent focus or depth. The value is the total shift between the first and last selected views, expressed as a fraction of one unscaled section's width; it is not a distance in the scene. The shifts are distributed evenly around the center view, without changing the order of the views.
+
+- **Default:** `0` (no adjustment)
+- **Example:** `-0.02` shifts the first filename-sorted view right by 1% of the section width and the last left by 1%; intermediate views are shifted proportionally. Positive values reverse these directions.
+- The same shift is applied to every section of a given view, including when zoom-out or letterboxing is enabled. Areas beyond the source image appear black in the quilt. A single-view quilt cannot have its focus adjusted.
+
 ### Single Display Wide-Image Zoom-Out (sections = 1 only)
 
 Lets you preserve more horizontal content when exporting for a single display from very wide source frames.
