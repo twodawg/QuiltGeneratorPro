@@ -57,11 +57,16 @@ Each strip is centre-cropped to match the device's aspect ratio (Device Width ÷
 
 ### Focus Adjustment
 
-Changes the horizontal alignment between views to adjust the apparent focus or depth. The value is the total shift between the first and last selected views, expressed as a fraction of one unscaled section's width; it is not a distance in the scene. The shifts are distributed evenly around the center view, without changing the order of the views.
+Changes view convergence, moving the apparent zero-parallax plane relative to the display surface; it does not change image scale or simulate optical blur. Use the slider or enter a value from `-0.5` to `0.5` in increments of `0.001`; **Reset Focus** returns it to zero. Generate again after changing settings.
 
-- **Default:** `0` (no adjustment)
-- **Example:** `-0.02` shifts the first filename-sorted view right by 1% of the section width and the last left by 1%; intermediate views are shifted proportionally. Positive values reverse these directions.
-- The same shift is applied to every section of a given view, including when zoom-out or letterboxing is enabled. Areas beyond the source image appear black in the quilt. A single-view quilt cannot have its focus adjusted.
+- **Default:** `0` preserves the original framing and disparities.
+- The value is the shift of each extreme view as a fraction of **one section's tile width**, not a physical distance. For `0.02`, the first quilt view shifts left by 2% of a tile, the last shifts right by 2%, and intermediate views shift linearly. A negative value reverses these shifts.
+- For a left-to-right camera sequence, a fixed object normally moves left in successive images. Positive focus counteracts that disparity; for example, if the foreground moves left by 2% of a tile at the rightmost camera and right by 2% at the leftmost, `0.02` brings it to the display plane. Negative focus increases that disparity. The physical result depends on the capture and correct viewpoint order; verify on the display.
+- The quilt's first view is the bottom-left tile, proceeding left-to-right and then upward. By default, the app places filename-sorted frames in **reverse** quilt order; **Invert Order** places them in filename order. Focus follows quilt view positions, so reversing an oppositely captured source sequence with Invert Order preserves the same convergence.
+- In the output, **Focus comparison** shows the original and exported view side by side. Drag the viewpoint slider or play the sweep; even view counts start at one of the two views nearest the center. The adjusted preview is taken from the actual quilt.
+- The same source-coordinate shift is applied to every section of a view, including with zoom-out and letterboxing. The crop uses available source margins; where a shift extends beyond the source, uncovered pixels are black rather than wrapped or independently clamped. A single-view quilt cannot change convergence.
+
+For quilt view index `i` and `N > 1` views, `n = (i - (N - 1) / 2) / ((N - 1) / 2)`. The image moves horizontally by `n × focus × sectionWidth` in source pixels (equivalently, approximately `n × focus × outputTileWidth` after scaling). The crop origin moves by the negative of that amount. For `N = 1`, the offset is zero. With even `N`, the center lies halfway between two views.
 
 ### Single Display Wide-Image Zoom-Out (sections = 1 only)
 
@@ -86,7 +91,7 @@ The native pixel height of the target Looking Glass display.
 
 ### Invert Order
 
-Reverses the sequence in which source frames are assigned to quilt positions. Enable this if your rendered frames go from right-to-left rather than left-to-right.
+Reverses the sequence in which source frames are assigned to quilt positions. By default, the last filename-sorted frame is the first quilt view; enabling this puts the first filename-sorted frame first. Choose the setting that matches the required Looking Glass view order for your capture.
 
 - **Default:** Off (unchecked)
 
@@ -129,6 +134,12 @@ The app generates one or more PNG quilt images (one per section). Each output fi
 ### Auto Zoom-Out
 
 If the source images are too narrow to fit all section strips at the device aspect ratio, the app automatically zooms out (reduces the effective crop height) so the full width is used. The crop can be shifted vertically using **Zoom-Out Vertical Framing**. A warning is displayed with the zoom factor and framing value.
+
+---
+
+## Tests
+
+Run `node --test test/focus.test.js` with Node.js 22+ and Google Chrome installed. Set `CHROME` to the browser executable if it is not named `google-chrome`. The browser test creates synthetic near, middle, and background features with known disparities and checks actual quilt pixels, comparison previews, and downloaded PNGs. It exercises both focus signs, 48 and 66 views, reversed input/order, all section counts, auto zoom-out, vertical framing, wide-image letterboxing, scaling, and source boundaries. The test uses a temporary Chrome profile and does not require a web server or application dependencies.
 
 ---
 

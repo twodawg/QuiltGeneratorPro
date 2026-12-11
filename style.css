@@ -52,6 +52,55 @@ h1 {
     grid-column: 1 / -1;
 }
 
+.focus-setting input[type="range"] {
+    width: 100%;
+    accent-color: #537ec5;
+}
+
+.focus-controls {
+    display: flex;
+    gap: 0.75rem;
+    align-items: center;
+}
+
+.focus-controls input[type="number"] {
+    max-width: 10rem;
+}
+
+.focus-controls button, .focus-preview button {
+    padding: 0.5rem 0.75rem;
+    border: 1px solid #537ec5;
+    border-radius: 6px;
+    background: #0f3460;
+    color: #fff;
+    cursor: pointer;
+}
+
+.focus-preview {
+    margin: 1rem 0;
+}
+
+.focus-preview-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.75rem;
+    margin: 0.5rem 0;
+}
+
+.focus-preview-grid figure {
+    min-width: 0;
+}
+
+.focus-preview-grid figcaption, .focus-preview-label {
+    color: #aaa;
+    font-size: 0.8rem;
+    margin-bottom: 0.3rem;
+}
+
+.focus-preview input[type="range"] {
+    width: 100%;
+}
+
 .setting-hint {
     margin-top: 0.4rem;
     font-size: 0.78rem;
